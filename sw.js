@@ -1,6 +1,6 @@
 // 헬라어 변화형 매일 연습: 오프라인에서도 열리도록 파일을 저장해 둔다.
 // 앱을 고친 뒤에는 아래 버전 숫자를 올리면 예전 저장분이 지워진다.
-const CACHE = 'greek-drill-v2';
+const CACHE = 'greek-drill-v3';
 const CORE = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {

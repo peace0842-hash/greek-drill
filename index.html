@@ -80,6 +80,15 @@ h1{font-size:clamp(1.7rem,4.6vw,2.4rem);line-height:1.2}
 </section>
 
 <style>
+.sync{display:flex;flex-direction:column;gap:10px;padding:10px 0 2px;max-width:70ch}
+.sync p{margin:0}
+.sync input{flex:1 1 260px;min-width:0;font:inherit;color:inherit;background:var(--surface);border:1.5px solid var(--line);border-radius:10px;padding:9px 12px}
+.sync label{font-size:.86rem;font-weight:600}
+.syncstate{font-weight:400;color:var(--muted);font-size:.86rem;margin-left:6px}
+</style>
+<div id="syncbox"></div>
+
+<style>
 .panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:clamp(16px,3.2vw,30px);display:flex;flex-direction:column;gap:20px;min-height:320px}
 .lhead{display:flex;flex-wrap:wrap;gap:10px 20px;justify-content:space-between;align-items:flex-end}
 .lhead h2{font-size:clamp(1.35rem,3.6vw,1.75rem)}
@@ -155,7 +164,7 @@ td.filled .gr,td.filled .none{color:var(--good)}
 <style>
 .foot{color:var(--muted);font-size:.82rem;margin:0;max-width:70ch}
 </style>
-<p class="foot">어형은 표준 초급 문법서(Mounce, Basics of Biblical Greek)의 표와 같은 형태입니다. 연습 기록은 이 브라우저에만 저장되며 다른 기기와 공유되지 않습니다.</p>
+<p class="foot">어형은 표준 초급 문법서(Mounce, Basics of Biblical Greek)의 표와 같은 형태입니다. 연습 기록은 이 브라우저에 저장됩니다. 위의 기기 간 동기화를 켜면 본인의 구글 시트에도 저장되어 다른 기기에서 이어집니다.</p>
 
 </div>
 <script>
@@ -624,7 +633,57 @@ try{const r=JSON.parse(localStorage.getItem(KEY)||'null');
         if(k===dkey()&&(o['f'+s]||o['q'+s])){store.prog[map[s]]={};if(o['f'+s])store.prog[map[s]].f=1;if(o['q'+s])store.prog[map[s]].q=1}});
       store.days[k]={n}})}
 }catch(e){}
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(store))}catch(e){}};
+const save=()=>{store.at=Date.now();try{localStorage.setItem(KEY,JSON.stringify(store))}catch(e){}};
+
+/* ---------- 기기 간 동기화 (구글 시트 + Apps Script) ---------- */
+const SYNC=true; // 깃허브 배포본에서만 true. Claude 안에서는 바깥 저장소에 연결할 수 없다.
+const SKEY='greek-paradigm-drill-sync', URLX=/^https:\/\/script\.google\.com\/(a\/macros\/[\w.-]+|macros)\/s\/[\w-]+\/exec$/;
+let syncCfg={url:'',last:0},syncBusy=false,syncAgain=false,syncTimer=0,syncMsg='';
+try{const r=JSON.parse(localStorage.getItem(SKEY)||'null');if(r&&typeof r.url==='string'&&URLX.test(r.url))syncCfg={url:r.url,last:+r.last||0}}catch(e){}
+const saveCfg=()=>{try{localStorage.setItem(SKEY,JSON.stringify(syncCfg))}catch(e){}};
+const canon=o=>o&&typeof o==='object'?'{'+Object.keys(o).sort().map(k=>JSON.stringify(k)+':'+canon(o[k])).join(',')+'}':JSON.stringify(o);
+const body=o=>canon(Object.assign({},o,{at:0}));
+// 두 기기의 기록 합치기: 회차는 높은 쪽, 같은 회차면 완료한 과를 합치고, 틀린 형태는 최근에 저장한 쪽을 따른다.
+function mergeStore(a,b){if(!b||b.v!==2)return a;
+  const ca=parseInt(a.cycle)||1,cb=parseInt(b.cycle)||1,o={v:2,cycle:Math.max(ca,cb),prog:{},seen:{},days:{},miss:{},at:Math.max(+a.at||0,+b.at||0)};
+  (ca===cb?[a.prog,b.prog]:[ca>cb?a.prog:b.prog]).forEach(p=>Object.keys(p||{}).forEach(d=>{const x=p[d]||{},y=o.prog[d]=o.prog[d]||{};if(x.f)y.f=1;if(x.q)y.q=1}));
+  [a.seen,b.seen].forEach(p=>Object.keys(p||{}).forEach(d=>{if(p[d])o.seen[d]=1}));
+  [a.days,b.days].forEach(ds=>Object.keys(ds||{}).forEach(k=>{const n=+(ds[k]&&ds[k].n)||0;o.days[k]={n:Math.max(n,(o.days[k]&&o.days[k].n)||0)}}));
+  const m=(+a.at||0)>=(+b.at||0)?a.miss:b.miss;Object.keys(m||{}).forEach(k=>{const n=Math.min(5,+m[k]||0);if(n>0)o.miss[k]=n});
+  return o}
+async function syncNow(){if(!SYNC||!syncCfg.url)return;if(syncBusy){syncAgain=true;return}
+  syncBusy=true;syncMsg='동기화 중입니다.';renderSync();
+  try{const r=await fetch(syncCfg.url+'?action=load&t='+Date.now(),{redirect:'follow'});const j=await r.json();
+    if(!j||!j.ok)throw new Error('load');
+    const merged=mergeStore(store,j.data),localChanged=body(merged)!==body(store),remoteChanged=!j.data||body(merged)!==body(j.data);
+    store=merged;try{localStorage.setItem(KEY,JSON.stringify(store))}catch(e){}
+    if(remoteChanged){const p=await fetch(syncCfg.url,{method:'POST',redirect:'follow',body:JSON.stringify({action:'save',data:store})});const pj=await p.json();if(!pj||!pj.ok)throw new Error('save')}
+    syncCfg.last=Date.now();saveCfg();syncMsg='';
+    if(localChanged)render();
+  }catch(e){syncMsg='동기화하지 못했습니다. 인터넷 연결과 주소를 확인하세요. 기록은 이 기기에 그대로 있습니다.'}
+  syncBusy=false;renderSync();if(syncAgain){syncAgain=false;syncNow()}}
+function queueSync(){if(!SYNC||!syncCfg.url)return;clearTimeout(syncTimer);syncTimer=setTimeout(syncNow,1500)}
+function renderSync(){if(!SYNC)return;const box=$('#syncbox');if(!box)return;const on=!!syncCfg.url;
+  const st=on?(syncCfg.last?'연결됨 · 마지막 동기화 '+new Date(syncCfg.last).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'연결됨'):'꺼짐';
+  const ae=document.activeElement,typing=ae&&ae.id==='syncUrl';
+  if(typing){const s1=$('#syncState'),s2=$('#syncMsg');if(s1)s1.textContent=st;if(s2)s2.textContent=syncMsg;return} // 입력 중인 칸은 다시 그리지 않는다
+  const open=box.firstElementChild&&box.firstElementChild.open;
+  box.innerHTML='<details class="mapbox"'+(open?' open':'')+'><summary>기기 간 동기화<span class="syncstate" id="syncState">'+esc(st)+'</span></summary><div class="sync">'+
+    '<p class="meta">구글 시트에 붙인 Apps Script 웹 앱 주소를 넣으면, 같은 주소를 넣은 모든 기기에서 기록이 이어집니다. 이 주소는 비밀번호처럼 다루세요.</p>'+
+    (on?'<div class="row"><button type="button" class="ghost sm" data-sync="now">지금 동기화</button><button type="button" class="ghost sm" data-sync="off">연결 해제</button></div>'
+       :'<form id="syncForm" class="row"><label for="syncUrl">웹 앱 주소</label><input id="syncUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec"><button class="cta" type="submit">연결</button></form>')+
+    '<p class="meta" id="syncMsg">'+esc(syncMsg)+'</p></div></details>';
+}
+function initSync(){if(!SYNC)return;const box=$('#syncbox');
+  box.addEventListener('submit',e=>{e.preventDefault();const v=($('#syncUrl').value||'').trim();
+    if(!URLX.test(v)){syncMsg='주소는 https://script.google.com/macros/s/…/exec 형태여야 합니다.';$('#syncMsg').textContent=syncMsg;return}
+    syncCfg={url:v,last:0};saveCfg();$('#syncUrl').blur();syncNow()});
+  box.addEventListener('click',e=>{const t=e.target.closest('[data-sync]');if(!t)return;
+    if(t.dataset.sync==='now')syncNow();
+    else{syncCfg={url:'',last:0};saveCfg();syncMsg='연결을 해제했습니다. 이 기기의 기록은 그대로 남아 있습니다.';renderSync()}});
+  renderSync();syncNow();
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&Date.now()-syncCfg.last>60000)syncNow()});
+}
 const nOf=k=>(store.days[k]&&store.days[k].n)||0;
 const dayDone=d=>{const p=store.prog[d];return !!(p&&p.q&&(p.f||!LESSONS[d-1].grids.length))};
 const doneCount=()=>LESSONS.filter((l,i)=>dayDone(i+1)).length;
@@ -635,7 +694,7 @@ let S={day:1,step:'learn',fill:null,quiz:null};
 const LS=()=>LESSONS[S.day-1];
 function mark(k){const d=S.day,was=dayDone(d),p=store.prog[d]=store.prog[d]||{};p[k]=1;store.seen[d]=1;
   if(!was&&dayDone(d)){const t=dkey(),o=store.days[t]=store.days[t]||{};o.n=(o.n||0)+1}
-  save()}
+  save();queueSync()}
 
 /* ---------- 위쪽: 주간 기록과 30일 지도 ---------- */
 function renderTop(){
@@ -767,7 +826,7 @@ $('#panel').addEventListener('click',e=>{const t=e.target.closest('button');if(!
     case 'next-q':return nextQ();
     case 'prev':return setDay(S.day-1);
     case 'next':return setDay(S.day+1);
-    case 'new-cycle':store.cycle=(store.cycle||1)+1;store.prog={};save();return setDay(1);
+    case 'new-cycle':store.cycle=(store.cycle||1)+1;store.prog={};save();queueSync();return setDay(1);
   }});
 document.addEventListener('keydown',e=>{if(S.step!=='quiz'||!S.quiz||S.quiz.finished||e.metaKey||e.ctrlKey||e.altKey)return;
   if(/^[1-4]$/.test(e.key)){e.preventDefault();pickOpt(+e.key-1)}
@@ -780,7 +839,7 @@ function boot(d){
   if(typeof innerWidth==='number'&&innerWidth>=720)$('#mapbox').open=true;
   if(d&&d.day>=1&&d.day<=NDAY&&d.step)S={day:d.day,step:d.step,fill:d.fill||null,quiz:d.quiz||null};
   else{S.day=hashDay()||nextDay()||NDAY;S.step=firstStep(S.day)}
-  render();
+  render();initSync();
 }
 const hot=window.claude&&window.claude.hot;
 if(hot&&hot.snapshot)hot.snapshot(()=>S);
